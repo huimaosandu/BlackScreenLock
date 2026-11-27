@@ -330,6 +330,7 @@ namespace BlackScreenLock
                 _config.SoundOnError = dialog.SoundOnError;
                 _config.KeepDisplayOff = dialog.KeepDisplayOff;
                 _config.DimBacklight = dialog.DimBacklight;
+                _config.PinOverlayTop = dialog.PinOverlayTop;
                 ApplyAlwaysAwake(dialog.AlwaysAwake, false);
                 bool saveOk = _config.Save();
 
@@ -358,7 +359,8 @@ namespace BlackScreenLock
                 "　　　· 截屏仍能取到真实桌面画面（遮罩设置了“从截屏中排除”）；\r\n" +
                 "　　　· 程序注入的键鼠（SendInput）不会被拦截，只有物理键鼠会被拦截。\r\n\r\n" +
                 "【注意】Ctrl + Alt + Del 属于系统安全序列，任何程序都拦不住，\r\n" +
-                "　　　按下会点亮屏幕并进入安全桌面。\r\n\r\n" +
+                "　　　按下会点亮屏幕并进入安全桌面。\r\n" +
+                "　　　后台弹出的置顶窗口会在露头瞬间被遮罩压回黑屏下面（可在选项中关闭）。\r\n\r\n" +
                 "程序位置：" + exePath;
 
             MessageBox.Show(text, "黑屏锁 - 使用说明", MessageBoxButtons.OK, MessageBoxIcon.Information);

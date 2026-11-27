@@ -184,6 +184,24 @@ namespace BlackScreenLock
                 Check(log, ref failed, "保持系统唤醒执行状态", false, ex.Message);
             }
 
+            // 4b) 置顶保活 WinEvent 钩子安装/卸载（不动遮罩可见性）
+            try
+            {
+                LockOverlayForm overlay = new LockOverlayForm();
+                overlay.BeginStayOnTop();
+                bool hooked = overlay.IsStayOnTopHooked;
+                overlay.EndStayOnTop();
+                bool unhooked = !overlay.IsStayOnTopHooked;
+                overlay.Dispose();
+                Check(log, ref failed, "置顶保活钩子安装/卸载", hooked && unhooked,
+                    hooked && unhooked ? "前台切换/窗口显示两个 WinEvent 钩子挂载与摘除成功"
+                                       : "挂钩=" + hooked + " 摘钩=" + unhooked + "（定时兜底仍可用）");
+            }
+            catch (Exception ex)
+            {
+                Check(log, ref failed, "置顶保活钩子安装/卸载", false, ex.GetType().Name + ": " + ex.Message);
+            }
+
             // 5c) 亮度调节支持探测（只读：不改任何亮度，不写状态文件）
             try
             {

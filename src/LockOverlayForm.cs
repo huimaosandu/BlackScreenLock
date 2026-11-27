@@ -40,6 +40,13 @@ namespace BlackScreenLock
         private Timer _refreshTimer;
         private Bitmap _frosted;
 
+        // 置顶保活：锁定期间把遮罩持续钉回最上层，压制后台弹出的置顶窗口（只动 Z 序、不抢焦点）
+        private NativeMethods.WinEventProc _winEventProc;
+        private IntPtr _hookForeground;
+        private IntPtr _hookShow;
+        private Timer _pinTimer;
+        private bool _pinActive;
+
         private Rectangle _submitRect;
         private Rectangle _dismissRect;
         private bool _submitHover;
@@ -264,6 +271,120 @@ namespace BlackScreenLock
             {
                 Log.Error("LockOverlayForm.SetMouseTransparent", ex);
             }
+        }
+
+        // ---------------- 置顶保活 ----------------
+
+        /// <summary>
+        /// 锁定期间启动“钉在最高层”：监听全系统窗口显示/前台切换事件（WinEvent 钩子，毫秒级），
+        /// 任何置顶窗口一出现就把遮罩重新压回顶层带之首；另有 150ms 定时兜底（钩子失效或
+        /// 窗口用 SetWindowPos 复位 Z 序时）。全程 SWP_NOACTIVATE：弹窗仍持有焦点，
+        /// 自动化的坐标点击照常命中弹窗，只是肉眼看不见它。
+        /// </summary>
+        public void BeginStayOnTop()
+        {
+            if (_pinActive) return;
+            _pinActive = true;
+            TopMost = true;
+
+            try
+            {
+                if (_winEventProc == null)
+                    _winEventProc = OnWinEventKeepTop;
+
+                // 两个单点钩子（前台切换 / 窗口显示），不拉成区间——区间钩子会收到全量 UI 事件
+                if (_hookForeground == IntPtr.Zero)
+                    _hookForeground = NativeMethods.SetWinEventHook(
+                        NativeMethods.EVENT_SYSTEM_FOREGROUND, NativeMethods.EVENT_SYSTEM_FOREGROUND,
+                        IntPtr.Zero, _winEventProc, 0, 0, NativeMethods.WINEVENT_OUTOFCONTEXT);
+                if (_hookShow == IntPtr.Zero)
+                    _hookShow = NativeMethods.SetWinEventHook(
+                        NativeMethods.EVENT_OBJECT_SHOW, NativeMethods.EVENT_OBJECT_SHOW,
+                        IntPtr.Zero, _winEventProc, 0, 0, NativeMethods.WINEVENT_OUTOFCONTEXT);
+
+                if (_hookForeground == IntPtr.Zero && _hookShow == IntPtr.Zero)
+                    Log.Write("置顶保活 WinEvent 钩子安装失败，仅靠定时兜底压制置顶弹窗");
+            }
+            catch (Exception ex)
+            {
+                Log.Error("LockOverlayForm.BeginStayOnTop", ex);
+            }
+
+            StartPinTimer();
+            ReassertTop();
+        }
+
+        /// <summary>解锁/退出时停止保活（幂等）。</summary>
+        public void EndStayOnTop()
+        {
+            if (!_pinActive) return;
+            _pinActive = false;
+
+            StopPinTimer();
+            try
+            {
+                if (_hookForeground != IntPtr.Zero)
+                {
+                    NativeMethods.UnhookWinEvent(_hookForeground);
+                    _hookForeground = IntPtr.Zero;
+                }
+                if (_hookShow != IntPtr.Zero)
+                {
+                    NativeMethods.UnhookWinEvent(_hookShow);
+                    _hookShow = IntPtr.Zero;
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Error("LockOverlayForm.EndStayOnTop", ex);
+            }
+        }
+
+        /// <summary>自检用：两个 WinEvent 钩子是否都在挂。</summary>
+        public bool IsStayOnTopHooked
+        {
+            get { return _pinActive && _hookForeground != IntPtr.Zero && _hookShow != IntPtr.Zero; }
+        }
+
+        private void StartPinTimer()
+        {
+            if (_pinTimer != null) return;
+            _pinTimer = new Timer();
+            // 30ms 兜底：钩子偶尔迟到时把“闪一帧”的上限再压一档；
+            // SetWindowPos 对已在顶部的窗口是廉价空操作，高频调用无副作用
+            _pinTimer.Interval = 30;
+            _pinTimer.Tick += delegate { ReassertTop(); };
+            _pinTimer.Start();
+        }
+
+        private void StopPinTimer()
+        {
+            if (_pinTimer == null) return;
+            try
+            {
+                _pinTimer.Stop();
+                _pinTimer.Dispose();
+            }
+            catch { }
+            _pinTimer = null;
+        }
+
+        private void OnWinEventKeepTop(IntPtr hHook, int evt, IntPtr hwnd, int idObject, int idChild, int threadId, int timeMs)
+        {
+            if (!_pinActive) return;
+            if (idObject != NativeMethods.OBJID_WINDOW) return;
+            if (hwnd == Handle) return; // 自己的显示/前台事件不处理
+            ReassertTop();
+        }
+
+        /// <summary>把遮罩压回顶层带之首。纯视觉操作（NOACTIVATE），不动焦点、不产生重绘帧。</summary>
+        private void ReassertTop()
+        {
+            if (!_pinActive || !Visible || !IsHandleCreated) return;
+            NativeMethods.SetWindowPos(
+                Handle, NativeMethods.HWND_TOPMOST, 0, 0, 0, 0,
+                NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE |
+                NativeMethods.SWP_NOACTIVATE);
         }
 
         // ---------------- 鼠标交互 ----------------
@@ -549,6 +670,17 @@ namespace BlackScreenLock
                         _refreshTimer.Stop();
                         _refreshTimer.Dispose();
                         _refreshTimer = null;
+                    }
+                }
+                catch { }
+                EndStayOnTop();
+                try
+                {
+                    if (_pinTimer != null)
+                    {
+                        _pinTimer.Stop();
+                        _pinTimer.Dispose();
+                        _pinTimer = null;
                     }
                 }
                 catch { }

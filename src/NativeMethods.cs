@@ -240,5 +240,21 @@ namespace BlackScreenLock
 
         [DllImport("dxva2.dll", SetLastError = true)]
         public static extern bool DestroyPhysicalMonitor(IntPtr handle);
+
+        // ---------- 置顶保活（WinEvent 系统钩子）----------
+        public const int EVENT_SYSTEM_FOREGROUND = 0x0003;
+        public const int EVENT_OBJECT_SHOW = 0x8002;
+        public const uint WINEVENT_OUTOFCONTEXT = 0x0000;
+        public const int OBJID_WINDOW = 0x00000000;
+
+        public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+
+        public delegate void WinEventProc(IntPtr hHook, int evt, IntPtr hwnd, int idObject, int idChild, int threadId, int timeMs);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern IntPtr SetWinEventHook(int eventMin, int eventMax, IntPtr hmodWinEventProc, WinEventProc pfnWinEventProc, int idProcess, int idThread, uint dwFlags);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool UnhookWinEvent(IntPtr hWinEventHook);
     }
 }

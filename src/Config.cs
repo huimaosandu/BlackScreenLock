@@ -28,6 +28,8 @@ namespace BlackScreenLock
         public bool AlwaysAwake = true;
         /// <summary>锁屏时把显示器背光调到最低（默认开启）：纯黑遮罩 + 背光最低，视觉更接近全黑；解锁后恢复。</summary>
         public bool DimBacklight = true;
+        /// <summary>锁定期间压制置顶弹窗（默认开启）：遮罩持续钉回最上层，置顶窗口一露头就被盖回黑屏下面。</summary>
+        public bool PinOverlayTop = true;
 
         /// <summary>全局热键：修饰键位（MOD_CONTROL|MOD_ALT 等）</summary>
         public int HotKeyModifiers = NativeMethods.MOD_CONTROL | NativeMethods.MOD_ALT;
@@ -89,6 +91,7 @@ namespace BlackScreenLock
                             case "keepdisplayoff": cfg.KeepDisplayOff = val != "0"; break;
                             case "alwaysawake": cfg.AlwaysAwake = val != "0"; break;
                             case "dimbacklight": cfg.DimBacklight = val != "0"; break;
+                            case "pinoverlaytop": cfg.PinOverlayTop = val != "0"; break;
                             case "hotkeymodifiers": cfg.HotKeyModifiers = ParseInt(val, cfg.HotKeyModifiers); break;
                             case "hotkeyvk": cfg.HotKeyVk = ParseInt(val, cfg.HotKeyVk); break;
                         }
@@ -114,6 +117,7 @@ namespace BlackScreenLock
                 sb.AppendLine("KeepDisplayOff=" + (KeepDisplayOff ? "1" : "0"));
                 sb.AppendLine("AlwaysAwake=" + (AlwaysAwake ? "1" : "0"));
                 sb.AppendLine("DimBacklight=" + (DimBacklight ? "1" : "0"));
+                sb.AppendLine("PinOverlayTop=" + (PinOverlayTop ? "1" : "0"));
                 sb.AppendLine("HotKeyModifiers=" + HotKeyModifiers.ToString(CultureInfo.InvariantCulture));
                 sb.AppendLine("HotKeyVk=" + HotKeyVk.ToString(CultureInfo.InvariantCulture));
                 string dir = Path.GetDirectoryName(_path);
@@ -218,6 +222,7 @@ namespace BlackScreenLock
             KeepDisplayOff = other.KeepDisplayOff;
             AlwaysAwake = other.AlwaysAwake;
             DimBacklight = other.DimBacklight;
+            PinOverlayTop = other.PinOverlayTop;
             HotKeyModifiers = other.HotKeyModifiers;
             HotKeyVk = other.HotKeyVk;
         }

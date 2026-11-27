@@ -80,6 +80,10 @@ namespace BlackScreenLock
             if (_config.DimBacklight)
                 DisplayBrightness.Dim();
 
+            // 置顶保活：后台弹出的置顶窗口一露头就被遮罩压回黑屏下面（不抢焦点，自动化照常点击）
+            if (_config.PinOverlayTop)
+                _overlay.BeginStayOnTop();
+
             StartIdleTimer();
 
             Log.Write("进入锁定状态，钩子=" + (_hook.IsInstalled ? "已安装" : "未安装"));
@@ -98,6 +102,7 @@ namespace BlackScreenLock
 
             StopTimer(ref _idleTimer);
             _hook.Uninstall();
+            _overlay.EndStayOnTop();
             _overlay.HideOverlay();
             // 摘钩子、藏遮罩之后再补“弹起”：解锁这一下按键/点击的 up 事件已被遮罩吃掉，
             // 不补会让 Ctrl / Alt / 鼠标左键卡在按下状态，表现为解锁后键盘错乱、点不开东西。
@@ -326,6 +331,7 @@ namespace BlackScreenLock
                 _locked = false;
                 _prompting = false;
                 _hook.Uninstall();
+                _overlay.EndStayOnTop();
                 _overlay.HideOverlay();
                 _hook.ReleaseStuckInput();
                 // 退出路径没有下次机会，同步收敛确保背光一定恢复

@@ -15,6 +15,7 @@ namespace BlackScreenLock
         private CheckBox _sound;
         private CheckBox _awake;
         private CheckBox _dim;
+        private CheckBox _pin;
 
         public bool AutoStartEnabled { get { return _autoStart.Checked; } }
         public bool SoundOnError { get { return _sound.Checked; } }
@@ -22,6 +23,8 @@ namespace BlackScreenLock
         public bool AlwaysAwake { get { return _awake.Checked; } }
         /// <summary>锁屏时把显示器背光调到最低，默认勾选。</summary>
         public bool DimBacklight { get { return _dim.Checked; } }
+        /// <summary>锁定期间压制置顶弹窗，默认勾选。</summary>
+        public bool PinOverlayTop { get { return _pin.Checked; } }
         /// <summary>锁屏已改为纯黑遮罩代替关屏，不再提供“强制保持黑屏”开关。</summary>
         public bool KeepDisplayOff { get { return false; } }
 
@@ -41,7 +44,7 @@ namespace BlackScreenLock
             MaximizeBox = false;
             MinimizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(420, 386);
+            ClientSize = new Size(420, 460);
             Icon = IconFactory.AppIcon;
             Font = uiFont;
             BackColor = Color.FromArgb(250, 250, 252);
@@ -104,8 +107,25 @@ namespace BlackScreenLock
                           "若程序异常退出导致屏幕偏暗，下次启动会自动恢复原亮度。";
             Controls.Add(dimTip);
 
+            _pin = new CheckBox();
+            _pin.Text = "锁定时压制置顶弹窗（遮罩自动钉回最上层）";
+            _pin.Location = new Point(18, 258);
+            _pin.Size = new Size(384, 24);
+            _pin.Font = uiFont;
+            _pin.Checked = _config == null || _config.PinOverlayTop;
+            Controls.Add(_pin);
+
+            Label pinTip = new Label();
+            pinTip.Location = new Point(38, 284);
+            pinTip.Size = new Size(364, 34);
+            pinTip.Font = tipFont;
+            pinTip.ForeColor = Color.FromArgb(120, 120, 130);
+            pinTip.Text = "后台弹出的置顶窗口会在露头瞬间被遮罩盖回黑屏下面；弹窗仍持有焦点，\r\n" +
+                          "自动化的坐标点击照常命中它，截图与 UIA 不受影响。";
+            Controls.Add(pinTip);
+
             Label keepNote = new Label();
-            keepNote.Location = new Point(18, 256);
+            keepNote.Location = new Point(18, 326);
             keepNote.Size = new Size(384, 34);
             keepNote.Font = tipFont;
             keepNote.ForeColor = Color.FromArgb(120, 120, 130);
@@ -114,14 +134,14 @@ namespace BlackScreenLock
 
             Label pathLabel = new Label();
             pathLabel.Text = "配置文件位置";
-            pathLabel.Location = new Point(18, 296);
+            pathLabel.Location = new Point(18, 368);
             pathLabel.Size = new Size(200, 20);
             pathLabel.Font = uiFont;
             pathLabel.ForeColor = Color.FromArgb(60, 60, 70);
             Controls.Add(pathLabel);
 
             TextBox pathBox = new TextBox();
-            pathBox.Location = new Point(18, 318);
+            pathBox.Location = new Point(18, 390);
             pathBox.Size = new Size(384, 24);
             pathBox.Font = new Font("Consolas", 8.5f, FontStyle.Regular, GraphicsUnit.Point);
             pathBox.ReadOnly = true;
@@ -131,7 +151,7 @@ namespace BlackScreenLock
 
             Button okButton = new Button();
             okButton.Text = "确定";
-            okButton.Location = new Point(216, 352);
+            okButton.Location = new Point(216, 424);
             okButton.Size = new Size(84, 30);
             okButton.Font = uiFont;
             okButton.Click += OnOk;
@@ -139,7 +159,7 @@ namespace BlackScreenLock
 
             Button cancelButton = new Button();
             cancelButton.Text = "取消";
-            cancelButton.Location = new Point(312, 352);
+            cancelButton.Location = new Point(312, 424);
             cancelButton.Size = new Size(84, 30);
             cancelButton.Font = uiFont;
             cancelButton.DialogResult = DialogResult.Cancel;
@@ -147,7 +167,7 @@ namespace BlackScreenLock
 
             Button openFolder = new Button();
             openFolder.Text = "打开所在文件夹";
-            openFolder.Location = new Point(18, 352);
+            openFolder.Location = new Point(18, 424);
             openFolder.Size = new Size(130, 30);
             openFolder.Font = uiFont;
             openFolder.Click += OnOpenFolder;
