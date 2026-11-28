@@ -37,6 +37,7 @@ namespace BlackScreenLock
         private Timer _restoreTimer;
         private Timer _idleTimer;
         private Timer _pauseTimer;
+        private Timer _hookWatchdog;   // 低级钩子被系统静默摘除的兜底重挂
 
         public event Action Unlocked;
         public event Action<string> UnlockFailed;
@@ -54,8 +55,6 @@ namespace BlackScreenLock
             _overlay = overlay;
             _hook.PhysicalKeyDown += OnPhysicalKeyDown;
             _hook.PhysicalMouseActivity += OnPhysicalMouseActivity;
-            _overlay.SubmitRequested += OnSubmitRequested;
-            _overlay.DismissRequested += OnDismissRequested;
         }
 
         public void Lock(int darkDelayMs)
@@ -72,7 +71,6 @@ namespace BlackScreenLock
                     "黑屏锁", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
 
-            _hook.SuppressMouse = true;
             _overlay.ShowOverlay();
             _overlay.EnterIdle();
             _lastActivityTick = Environment.TickCount;
@@ -83,6 +81,9 @@ namespace BlackScreenLock
             // 遮罩已盖住画面后再降背光，让黑屏更接近全黑（不支持亮度调节的环境会静默跳过）
             if (_config.DimBacklight)
                 DisplayBrightness.Dim();
+
+            // 看门狗：低级钩子回调超时会被系统静默摘除且无法查询，定时重挂兜底
+            StartHookWatchdog();
 
             // 置顶保活：后台弹出的置顶窗口一露头就被遮罩压回黑屏下面（不抢焦点，自动化照常点击）
             if (_config.PinOverlayTop)
@@ -103,6 +104,7 @@ namespace BlackScreenLock
 
             // 暂停窗口期里解锁：作废到期的恢复定时器，走完整解锁流程
             StopTimer(ref _pauseTimer);
+            StopTimer(ref _hookWatchdog);
             _paused = false;
 
             // 无论当前是纯黑还是磨砂形态，都先把背光恢复（未调暗时是空操作）
@@ -187,6 +189,7 @@ namespace BlackScreenLock
             _prompting = false;
             _buffer.Length = 0;
             StopTimer(ref _idleTimer);
+            StopTimer(ref _hookWatchdog); // 窗口期内钩子已卸，看门狗同步停摆
 
             // 依次让位：摘钩子（物理输入放行）→ 补修饰键弹起 → 摘置顶压制 → 藏遮罩 → 恢复背光
             _hook.Uninstall();
@@ -228,7 +231,7 @@ namespace BlackScreenLock
             // 按锁定时的顺序恢复：装钩子 → 纯黑遮罩 → 背光调低 → 置顶压制 → 空闲计时
             if (!_hook.Install())
                 Log.Write("防护恢复：键鼠钩子安装失败，物理输入暂不会被拦截");
-            _hook.SuppressMouse = true;
+            StartHookWatchdog();
             if (_overlayWasVisible)
             {
                 _overlay.ShowOverlay();
@@ -282,8 +285,7 @@ namespace BlackScreenLock
             _overlay.EnterPrompt();
             DisplayBrightness.Restore();
             _overlay.SetDotCount(_buffer.Length);
-            // 提示界面里要能点“解锁/重新黑屏”，这一阶段放行物理鼠标
-            _hook.SuppressMouse = false;
+            // 物理鼠标全程被钩子吞掉（防误操作），磨砂卡片只作展示：解锁走键盘回车
             Log.Write("显示密码输入界面");
         }
 
@@ -292,7 +294,6 @@ namespace BlackScreenLock
             if (!_locked || !_prompting) return;
             _prompting = false;
             _overlay.EnterIdle();
-            _hook.SuppressMouse = true;
             if (_config.DimBacklight)
                 DisplayBrightness.Dim();
             Log.Write("回到纯黑状态");
@@ -339,17 +340,6 @@ namespace BlackScreenLock
                 _overlay.ShowError(message + "，请重新输入", 2600);
 
             return false;
-        }
-
-        private void OnSubmitRequested()
-        {
-            if (!_locked) return;
-            if (Commit(true)) Unlock();
-        }
-
-        private void OnDismissRequested()
-        {
-            BackToIdle();
         }
 
         private void OnPhysicalKeyDown(Keys key, bool shift)
@@ -407,6 +397,22 @@ namespace BlackScreenLock
             if (!_locked) DisplayControl.ReleaseExecutionState();
         }
 
+        /// <summary>锁定期间每 60 秒重挂一次低级钩子（回调超时会被系统静默摘除，无法查询）。</summary>
+        private void StartHookWatchdog()
+        {
+            StopTimer(ref _hookWatchdog);
+            _hookWatchdog = new Timer();
+            _hookWatchdog.Interval = 60000;
+            _hookWatchdog.Tick += OnHookWatchdogTick;
+            _hookWatchdog.Start();
+        }
+
+        private void OnHookWatchdogTick(object sender, EventArgs e)
+        {
+            if (!_locked || _paused) { StopTimer(ref _hookWatchdog); return; }
+            _hook.Refresh();
+        }
+
         private static void StopTimer(ref Timer timer)
         {
             if (timer == null) return;
@@ -437,12 +443,11 @@ namespace BlackScreenLock
             StopTimer(ref _restoreTimer);
             StopTimer(ref _idleTimer);
             StopTimer(ref _pauseTimer);
+            StopTimer(ref _hookWatchdog);
             _paused = false;
             _hook.PhysicalKeyDown -= OnPhysicalKeyDown;
             _hook.PhysicalMouseActivity -= OnPhysicalMouseActivity;
             _hook.Dispose();
-            _overlay.SubmitRequested -= OnSubmitRequested;
-            _overlay.DismissRequested -= OnDismissRequested;
         }
     }
 }

@@ -19,12 +19,11 @@ namespace BlackScreenLock
     ///   1) SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)：遮罩肉眼可见，但任何截屏都拿不到它，
     ///      截图依旧得到真实桌面画面；
     ///   2) WS_EX_NOACTIVATE：永不抢焦点，自动化程序的前台窗口不会被打断；
-    ///   3) Idle 形态挂 WS_EX_TRANSPARENT 鼠标穿透，注入的坐标点击可以穿过遮罩命中真实目标窗口。
+    ///   3) 全程 WS_EX_TRANSPARENT|WS_EX_LAYERED 鼠标穿透：注入的坐标点击穿过遮罩命中真实目标窗口，
+    ///      物理点击被钩子吞掉（防误操作），解锁只走键盘——输入密码按回车，Esc 清空/返回黑屏。
     /// </summary>
     internal sealed class LockOverlayForm : Form
     {
-        private const float PromptOpacity = 1.0f;   // 磨砂背景本身已不透明，窗口不再需要整体降透明
-
         private enum OverlayMode
         {
             Idle,
@@ -32,7 +31,7 @@ namespace BlackScreenLock
         }
 
         private const int CardWidth = 468;
-        private const int CardHeight = 256;
+        private const int CardHeight = 204;
 
         private OverlayMode _mode = OverlayMode.Idle;
         private int _dotCount;
@@ -51,19 +50,10 @@ namespace BlackScreenLock
         private bool _pinActive;
         private readonly Dictionary<IntPtr, int> _strippedTopMost = new Dictionary<IntPtr, int>();
 
-        private Rectangle _submitRect;
-        private Rectangle _dismissRect;
-        private bool _submitHover;
-        private bool _dismissHover;
-
         private readonly Font _titleFont = new Font("Microsoft YaHei UI", 14f, FontStyle.Bold, GraphicsUnit.Point);
         private readonly Font _subFont = new Font("Microsoft YaHei UI", 8.5f, FontStyle.Regular, GraphicsUnit.Point);
         private readonly Font _hintFont = new Font("Microsoft YaHei UI", 10f, FontStyle.Regular, GraphicsUnit.Point);
-        private readonly Font _buttonFont = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold, GraphicsUnit.Point);
         private readonly Font _errorFont = new Font("Microsoft YaHei UI", 9f, FontStyle.Regular, GraphicsUnit.Point);
-
-        public event Action SubmitRequested;
-        public event Action DismissRequested;
 
         public bool CaptureExcluded { get { return _captureExcluded; } }
 
@@ -122,11 +112,8 @@ namespace BlackScreenLock
             _mode = OverlayMode.Idle;
             _dotCount = 0;
             _errorText = string.Empty;
-            _submitHover = false;
-            _dismissHover = false;
             ReleaseFrosted();
             StopRefreshTimer();
-            Opacity = 1.0;
             SetMouseTransparent(true);
             ApplyCaptureExclusion();
             Invalidate();
@@ -136,7 +123,8 @@ namespace BlackScreenLock
         {
             _mode = OverlayMode.Prompt;
             _errorText = string.Empty;
-            Opacity = PromptOpacity;
+            // 鼠标穿透保持全程开启：磨砂卡片只作展示，解锁走键盘（回车/Esc），
+            // 注入点击照常穿透直达下层目标窗口，物理点击由钩子吞掉
             ApplyCaptureExclusion();
 
             // 先把深色底 + 卡片画出来，按下按键的瞬间就能看到反应
@@ -257,14 +245,30 @@ namespace BlackScreenLock
             }
         }
 
+        /// <summary>
+        /// 开启全程鼠标穿透：WS_EX_TRANSPARENT 让点击命中测试跳过遮罩（注入的坐标点击直达
+        /// 下层目标窗口），叠加 WS_EX_LAYERED+alpha=255 保证穿透语义在全屏纯黑绘制下稳定生效、
+        /// 画面本身保持完全不透明。物理点击即使穿透命中下层窗口，也会先被钩子吞掉，防误操作不变。
+        /// </summary>
         public void SetMouseTransparent(bool transparent)
         {
             try
             {
                 int style = NativeMethods.GetWindowLong(Handle, NativeMethods.GWL_EXSTYLE);
-                if (transparent) style |= NativeMethods.WS_EX_TRANSPARENT;
-                else style &= ~NativeMethods.WS_EX_TRANSPARENT;
-                NativeMethods.SetWindowLong(Handle, NativeMethods.GWL_EXSTYLE, style);
+                if (transparent)
+                {
+                    style |= NativeMethods.WS_EX_TRANSPARENT;
+                    style |= NativeMethods.WS_EX_LAYERED;
+                    NativeMethods.SetWindowLong(Handle, NativeMethods.GWL_EXSTYLE, style);
+                    // LAYERED 必须立刻给属性，否则窗口不会被渲染；alpha=255 即不透明
+                    NativeMethods.SetLayeredWindowAttributes(Handle, 0, 255, NativeMethods.LWA_ALPHA);
+                }
+                else
+                {
+                    style &= ~NativeMethods.WS_EX_TRANSPARENT;
+                    style &= ~NativeMethods.WS_EX_LAYERED;
+                    NativeMethods.SetWindowLong(Handle, NativeMethods.GWL_EXSTYLE, style);
+                }
                 NativeMethods.SetWindowPos(
                     Handle, IntPtr.Zero, 0, 0, 0, 0,
                     NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE |
@@ -490,45 +494,6 @@ namespace BlackScreenLock
             catch { }
         }
 
-        // ---------------- 鼠标交互 ----------------
-
-        protected override void OnMouseMove(MouseEventArgs e)
-        {
-            if (_mode == OverlayMode.Prompt)
-            {
-                bool submitHover = _submitRect.Contains(e.Location);
-                bool dismissHover = _dismissRect.Contains(e.Location);
-                if (submitHover != _submitHover || dismissHover != _dismissHover)
-                {
-                    _submitHover = submitHover;
-                    _dismissHover = dismissHover;
-                    Cursor = (submitHover || dismissHover) ? Cursors.Hand : Cursors.Default;
-                    Invalidate();
-                }
-            }
-            base.OnMouseMove(e);
-        }
-
-        protected override void OnMouseDown(MouseEventArgs e)
-        {
-            if (_mode == OverlayMode.Prompt && e.Button == MouseButtons.Left)
-            {
-                if (_submitRect.Contains(e.Location))
-                {
-                    Action submit = SubmitRequested;
-                    if (submit != null) submit();
-                    return;
-                }
-                if (_dismissRect.Contains(e.Location))
-                {
-                    Action dismiss = DismissRequested;
-                    if (dismiss != null) dismiss();
-                    return;
-                }
-            }
-            base.OnMouseDown(e);
-        }
-
         // ---------------- 绘制 ----------------
 
         protected override void OnPaintBackground(PaintEventArgs e)
@@ -678,35 +643,8 @@ namespace BlackScreenLock
                     Color.FromArgb(255, 122, 122, 138), TextFormatFlags.NoPrefix);
             }
 
-            // 按钮
-            Rectangle dismiss = new Rectangle(right - 124, card.Y + 198, 124, 40);
-            Rectangle submit = new Rectangle(dismiss.X - 12 - 112, card.Y + 198, 112, 40);
-            _submitRect = submit;
-            _dismissRect = dismiss;
-
-            using (GraphicsPath submitPath = RoundedRect(submit, 8))
-            {
-                Color fill = _submitHover
-                    ? Color.FromArgb(255, 66, 126, 255)
-                    : Color.FromArgb(255, 47, 107, 255);
-                using (SolidBrush brush = new SolidBrush(fill))
-                    g.FillPath(brush, submitPath);
-            }
-            TextRenderer.DrawText(g, "解锁", _buttonFont, submit, Color.White,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
-
-            using (GraphicsPath dismissPath = RoundedRect(dismiss, 8))
-            {
-                Color fill = _dismissHover
-                    ? Color.FromArgb(255, 44, 44, 56)
-                    : Color.FromArgb(255, 30, 30, 38);
-                using (SolidBrush brush = new SolidBrush(fill))
-                    g.FillPath(brush, dismissPath);
-                using (Pen pen = new Pen(Color.FromArgb(255, 68, 68, 82), 1f))
-                    g.DrawPath(pen, dismissPath);
-            }
-            TextRenderer.DrawText(g, "重新黑屏 (Esc)", _subFont, dismiss, Color.FromArgb(255, 200, 200, 214),
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            // 不再绘制任何按钮：遮罩全程鼠标穿透（物理点击被钩子吞掉、注入点击直达下层窗口），
+            // 解锁只走键盘——输入密码按回车；Esc 清空、无输入时再按返回黑屏
         }
 
         private void DrawLockIcon(Graphics g, int x, int y)
@@ -792,7 +730,6 @@ namespace BlackScreenLock
                     _titleFont.Dispose();
                     _subFont.Dispose();
                     _hintFont.Dispose();
-                    _buttonFont.Dispose();
                     _errorFont.Dispose();
                 }
                 catch { }

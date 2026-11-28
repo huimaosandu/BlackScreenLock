@@ -80,6 +80,16 @@ namespace BlackScreenLock
                 bool resumedOk = controller.IsLocked && !controller.IsPaused && controller.HookOk;
                 Check(log, ref failed, "暂停保护/恢复", pausedOk && resumedOk,
                     "暂停时钩子已卸=" + pausedOk + "，恢复后全防护=" + resumedOk + "（遮罩未显示故不闪屏）");
+
+                // INJECTED 白名单判定：注入事件放行、物理事件拦截（键盘/鼠标四个方向全对）
+                bool kbInjPass = !InputHook.ShouldSwallowKeyboard(NativeMethods.LLKHF_INJECTED);
+                bool kbPhysBlock = InputHook.ShouldSwallowKeyboard(0);
+                bool msInjPass = !InputHook.ShouldSwallowMouse(NativeMethods.LLMHF_INJECTED);
+                bool msPhysBlock = InputHook.ShouldSwallowMouse(0);
+                bool injectedOk = kbInjPass && kbPhysBlock && msInjPass && msPhysBlock;
+                Check(log, ref failed, "INJECTED 白名单判定", injectedOk,
+                    "键盘注入放行=" + kbInjPass + " 键盘物理拦截=" + kbPhysBlock +
+                    " 鼠标注入放行=" + msInjPass + " 鼠标物理拦截=" + msPhysBlock);
             }
             catch (Exception ex)
             {

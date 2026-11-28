@@ -5,11 +5,12 @@ using System.Windows.Forms;
 namespace BlackScreenLock
 {
     /// <summary>
-    /// 低级键鼠钩子。两个关键设计：
-    /// 1) 只拦截“物理”输入，带 LLKHF_INJECTED / LLMHF_INJECTED 标记的输入一律放行，
-    ///    因此自动化工具（SendInput / UIA 模拟点击）在锁屏期间照常工作，不会被本工具打断。
+    /// 低级键鼠钩子（INJECTED 白名单）。三个关键设计：
+    /// 1) 注入事件（LLKHF_INJECTED / LLMHF_INJECTED，即 SendInput / UIA / 自动化注入）一律放行，
+    ///    物理事件一律吞掉——纯黑态与磨砂态语义一致，防误操作无死角，自动化全程不受干扰；
     /// 2) 回调里只做最轻量的工作并向上层抛事件，上层必须通过 PostMessage 转发，
-    ///    避免在钩子栈内卸载钩子造成死锁。
+    ///    避免在钩子栈内卸载钩子造成死锁；
+    /// 3) 低级钩子回调超时会被系统静默摘除且无法查询，锁定期间由看门狗（Refresh）定时重挂兜底。
     /// </summary>
     internal sealed class InputHook : IDisposable
     {
@@ -33,13 +34,22 @@ namespace BlackScreenLock
         /// <summary>物理鼠标活动（移动/按下/滚轮），已节流到 150ms 一次。</summary>
         public event Action PhysicalMouseActivity;
 
-        /// <summary>true 时吞掉物理鼠标；显示密码提示界面需要点按钮时置为 false。</summary>
-        public bool SuppressMouse = true;
-
         /// <summary>最近一次物理键鼠活动的时间戳（Environment.TickCount）。</summary>
         public int LastActivityTick;
 
         public bool IsInstalled { get { return _active; } }
+
+        /// <summary>键盘事件判定：注入（LLKHF_INJECTED）放行返回 false，物理拦截返回 true。</summary>
+        internal static bool ShouldSwallowKeyboard(int flags)
+        {
+            return (flags & NativeMethods.LLKHF_INJECTED) == 0;
+        }
+
+        /// <summary>鼠标事件判定：注入（LLMHF_INJECTED）放行返回 false，物理拦截返回 true。</summary>
+        internal static bool ShouldSwallowMouse(int flags)
+        {
+            return (flags & NativeMethods.LLMHF_INJECTED) == 0;
+        }
 
         public InputHook()
         {
@@ -176,8 +186,8 @@ namespace BlackScreenLock
                 NativeMethods.KBDLLHOOKSTRUCT data =
                     (NativeMethods.KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(NativeMethods.KBDLLHOOKSTRUCT));
 
-                // 注入输入放行：SendInput / 自动化脚本 / 远程输入都能通过
-                if ((data.flags & NativeMethods.LLKHF_INJECTED) != 0)
+                // INJECTED 白名单：注入输入放行（SendInput / 自动化脚本 / 远程输入都能通过）
+                if (!ShouldSwallowKeyboard(data.flags))
                     return NativeMethods.CallNextHookEx(_keyboardHook, nCode, wParam, lParam);
 
                 int msg = wParam.ToInt32();
@@ -214,8 +224,9 @@ namespace BlackScreenLock
                 NativeMethods.MSLLHOOKSTRUCT data =
                     (NativeMethods.MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(NativeMethods.MSLLHOOKSTRUCT));
 
-                // 注入的鼠标（自动化 SendInput）永远放行，保证 UIA 坐标操作不被遮罩吃掉
-                if ((data.flags & NativeMethods.LLMHF_INJECTED) != 0)
+                // INJECTED 白名单：注入的鼠标（自动化 SendInput）一律放行，
+                // 坐标点击经遮罩的 WS_EX_TRANSPARENT 穿透直达下层目标窗口
+                if (!ShouldSwallowMouse(data.flags))
                     return NativeMethods.CallNextHookEx(_mouseHook, nCode, wParam, lParam);
 
                 LastActivityTick = Environment.TickCount;
@@ -228,13 +239,25 @@ namespace BlackScreenLock
                     if (notify != null) notify();
                 }
 
-                if (SuppressMouse) return (IntPtr)1; // 纯黑态：吞掉物理鼠标，防误触
-                return NativeMethods.CallNextHookEx(_mouseHook, nCode, wParam, lParam);
+                return (IntPtr)1; // 物理鼠标：全形态吞掉（防误操作），遮罩在场即无鼠标交互
             }
             catch
             {
                 return NativeMethods.CallNextHookEx(_mouseHook, nCode, wParam, lParam);
             }
+        }
+
+        /// <summary>
+        /// 看门狗刷新：低级钩子回调超时会被系统静默摘除且无法查询，
+        /// 锁定期间由 LockController 每 60 秒重挂一次，保证拦截不中途失效。
+        /// 重挂间隙约几毫秒，物理事件会漏过——对防误操作语义影响可忽略。
+        /// </summary>
+        public void Refresh()
+        {
+            if (!_active) return;
+            Uninstall();
+            if (!Install())
+                Log.Write("钩子看门狗：重挂失败，物理输入暂放行（下个周期重试）");
         }
 
         public void Dispose()
