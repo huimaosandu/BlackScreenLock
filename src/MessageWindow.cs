@@ -14,12 +14,16 @@ namespace BlackScreenLock
         public const int WM_APP_TOGGLE = 0x8000 + 201;
         public const int WM_APP_FORCE_UNLOCK = 0x8000 + 202;
         public const int WM_APP_MOUSE = 0x8000 + 203;
+        public const int WM_APP_PAUSE = 0x8000 + 204;    // wParam=暂停秒数
+        public const int WM_APP_RESUME = 0x8000 + 205;   // 提前结束暂停窗口
 
         public event Action<Keys, bool> LockedKeyDown;
         public event Action HotkeyPressed;
         public event Action DisplayTurnedOn;
         public event Action ForceUnlockRequested;
         public event Action PhysicalMouseActivity;
+        public event Action<int> PauseRequested;
+        public event Action ResumeProtectionRequested;
 
         private IntPtr _powerNotification = IntPtr.Zero;
 
@@ -97,6 +101,20 @@ namespace BlackScreenLock
                 case WM_APP_FORCE_UNLOCK:
                     {
                         Action handler = ForceUnlockRequested;
+                        if (handler != null) handler();
+                        break;
+                    }
+
+                case WM_APP_PAUSE:
+                    {
+                        Action<int> handler = PauseRequested;
+                        if (handler != null) handler(m.WParam.ToInt32());
+                        break;
+                    }
+
+                case WM_APP_RESUME:
+                    {
+                        Action handler = ResumeProtectionRequested;
                         if (handler != null) handler();
                         break;
                     }

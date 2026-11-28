@@ -71,6 +71,15 @@ namespace BlackScreenLock
                     "正确序列=" + okRight + " 错误序列被拒=" + okWrong + " 退格后可解锁=" + okBack);
                 Check(log, ref failed, "Esc 清空/返回黑屏", esc1KeptPrompt && esc2BackToIdle,
                     "有输入按 Esc 保持磨砂=" + esc1KeptPrompt + "，空缓冲按 Esc 返回纯黑=" + esc2BackToIdle);
+
+                // 暂停保护窗口期（真实链路）：暂停时钩子卸载、物理输入放行；恢复后全防护回来且仍是锁定态
+                controller.SelfTestBeginPrompt();
+                controller.PauseProtection(30);
+                bool pausedOk = controller.IsPaused && !controller.HookOk;
+                controller.SelfTestResumeProtection();
+                bool resumedOk = controller.IsLocked && !controller.IsPaused && controller.HookOk;
+                Check(log, ref failed, "暂停保护/恢复", pausedOk && resumedOk,
+                    "暂停时钩子已卸=" + pausedOk + "，恢复后全防护=" + resumedOk + "（遮罩未显示故不闪屏）");
             }
             catch (Exception ex)
             {

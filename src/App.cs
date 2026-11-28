@@ -56,12 +56,15 @@ namespace BlackScreenLock
             _messageWindow.DisplayTurnedOn += OnDisplayTurnedOn;
             _messageWindow.ForceUnlockRequested += OnForceUnlockRequested;
             _messageWindow.PhysicalMouseActivity += OnPhysicalMouseActivity;
+            _messageWindow.PauseRequested += OnPauseRequested;
+            _messageWindow.ResumeProtectionRequested += OnResumeProtectionRequested;
             _messageWindow.RegisterPowerNotification();
 
             _overlay = new LockOverlayForm();
             _lock = new LockController(_config, _messageWindow.Handle, _overlay);
             _lock.Unlocked += OnUnlocked;
             _lock.UnlockFailed += OnUnlockFailed;
+            _lock.ProtectionResumed += OnProtectionResumed;
 
             BuildTray();
             ApplyHotkey(_config.HotKeyModifiers, _config.HotKeyVk, false);
@@ -248,6 +251,30 @@ namespace BlackScreenLock
         {
             Log.Write("收到命令行的强制解锁请求");
             if (_lock != null && _lock.IsLocked) _lock.Unlock();
+        }
+
+        /// <summary>供命令行 --pause 调用：暂停锁屏防护 N 秒（自动化测试窗口期）。</summary>
+        private void OnPauseRequested(int seconds)
+        {
+            if (_lock == null || !_lock.IsLocked)
+            {
+                Log.Write("收到 --pause 请求，但当前未锁定，忽略");
+                return;
+            }
+            _lock.PauseProtection(seconds);
+            ToastForm.ShowToast("锁屏防护已暂停",
+                "覆盖层已隐藏、物理键鼠放行，" + seconds + " 秒后自动恢复全防护（可用 --resume 提前恢复）。", 3000);
+        }
+
+        /// <summary>供命令行 --resume 调用：提前结束暂停窗口期。</summary>
+        private void OnResumeProtectionRequested()
+        {
+            if (_lock != null) _lock.ResumeProtection();
+        }
+
+        private void OnProtectionResumed()
+        {
+            ToastForm.ShowToast("锁屏防护已恢复", "纯黑遮罩与键鼠拦截已重新生效。", 2000);
         }
 
         // ---------------- 菜单动作 ----------------

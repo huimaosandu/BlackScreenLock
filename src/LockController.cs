@@ -31,13 +31,17 @@ namespace BlackScreenLock
         private readonly StringBuilder _buffer = new StringBuilder();
         private bool _locked;
         private bool _prompting;
+        private bool _paused;               // 暂停保护窗口期（自动化测试让位）
+        private bool _overlayWasVisible;    // 暂停前遮罩是否可见（自检场景遮罩从未显示，恢复时不应 Show）
         private int _lastActivityTick;
         private Timer _restoreTimer;
         private Timer _idleTimer;
+        private Timer _pauseTimer;
 
         public event Action Unlocked;
         public event Action<string> UnlockFailed;
         public event Action Locked;
+        public event Action ProtectionResumed; // 暂停窗口期结束、全防护恢复
 
         public bool IsLocked { get { return _locked; } }
         public bool HookOk { get { return _hook.IsInstalled; } }
@@ -96,6 +100,10 @@ namespace BlackScreenLock
             _locked = false;
             _prompting = false;
             _buffer.Length = 0;
+
+            // 暂停窗口期里解锁：作废到期的恢复定时器，走完整解锁流程
+            StopTimer(ref _pauseTimer);
+            _paused = false;
 
             // 无论当前是纯黑还是磨砂形态，都先把背光恢复（未调暗时是空操作）
             DisplayBrightness.Restore();
@@ -156,6 +164,93 @@ namespace BlackScreenLock
         {
             if (!_locked) return;
             WakeToPrompt();
+        }
+
+        // ---------------- 暂停保护窗口期（自动化测试用） ----------------
+
+        /// <summary>当前是否处于“暂停保护”窗口期。</summary>
+        public bool IsPaused { get { return _paused; } }
+
+        /// <summary>
+        /// 暂停锁屏防护 N 秒，让自动化测试的注入键鼠完全不受干扰，到期自动恢复全防护。
+        /// 窗口期内：遮罩隐藏（桌面可见）、物理键鼠不再拦截、置顶压制与背光调低暂停；
+        /// 锁屏状态本身保持（_locked 不变），到期回到纯黑，无需重新锁屏。
+        /// 只在 UI 线程调用（消息窗口转发）。未锁定时是空操作。
+        /// </summary>
+        public void PauseProtection(int seconds)
+        {
+            if (!_locked) return;
+            if (seconds <= 0) seconds = 30;
+            if (seconds > 7200) seconds = 7200;
+
+            _paused = true;
+            _prompting = false;
+            _buffer.Length = 0;
+            StopTimer(ref _idleTimer);
+
+            // 依次让位：摘钩子（物理输入放行）→ 补修饰键弹起 → 摘置顶压制 → 藏遮罩 → 恢复背光
+            _hook.Uninstall();
+            _hook.ReleaseStuckInput();
+            _overlayWasVisible = _overlay.Visible;
+            _overlay.EndStayOnTop();
+            _overlay.HideOverlay();
+            DisplayBrightness.Restore();
+
+            if (_pauseTimer != null) { _pauseTimer.Stop(); _pauseTimer.Dispose(); }
+            _pauseTimer = new Timer();
+            _pauseTimer.Interval = seconds * 1000;
+            _pauseTimer.Tick += OnPauseTick;
+            _pauseTimer.Start();
+
+            Log.Write("锁屏防护暂停 " + seconds + " 秒（自动化窗口期）");
+        }
+
+        /// <summary>提前结束暂停窗口期（--resume 或到期回调共用）。</summary>
+        public void ResumeProtection()
+        {
+            if (!_paused) return;
+            StopTimer(ref _pauseTimer);
+            _paused = false;
+            ResumeProtectionCore();
+        }
+
+        private void OnPauseTick(object sender, EventArgs e)
+        {
+            StopTimer(ref _pauseTimer);
+            _paused = false;
+            ResumeProtectionCore();
+        }
+
+        private void ResumeProtectionCore()
+        {
+            if (!_locked) return;
+
+            // 按锁定时的顺序恢复：装钩子 → 纯黑遮罩 → 背光调低 → 置顶压制 → 空闲计时
+            if (!_hook.Install())
+                Log.Write("防护恢复：键鼠钩子安装失败，物理输入暂不会被拦截");
+            _hook.SuppressMouse = true;
+            if (_overlayWasVisible)
+            {
+                _overlay.ShowOverlay();
+                _overlay.EnterIdle();
+            }
+            if (_config.DimBacklight)
+                DisplayBrightness.Dim();
+            if (_config.PinOverlayTop)
+                _overlay.BeginStayOnTop();
+            DisplayControl.KeepSystemAwake();
+            StartIdleTimer();
+
+            Log.Write("锁屏防护已恢复（回到纯黑全防护状态）");
+            if (ProtectionResumed != null) ProtectionResumed();
+        }
+
+        internal void SelfTestResumeProtection()
+        {
+            if (!_paused) return;
+            StopTimer(ref _pauseTimer);
+            _paused = false;
+            ResumeProtectionCore();
         }
 
         internal bool SelfTestKey(Keys key, bool shift)
@@ -341,6 +436,8 @@ namespace BlackScreenLock
             }
             StopTimer(ref _restoreTimer);
             StopTimer(ref _idleTimer);
+            StopTimer(ref _pauseTimer);
+            _paused = false;
             _hook.PhysicalKeyDown -= OnPhysicalKeyDown;
             _hook.PhysicalMouseActivity -= OnPhysicalMouseActivity;
             _hook.Dispose();

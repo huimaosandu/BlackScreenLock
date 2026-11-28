@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace BlackScreenLock
 {
@@ -184,6 +185,7 @@ namespace BlackScreenLock
 
         // ---------- 扩展窗口样式 ----------
         public const int GWL_EXSTYLE = -20;
+        public const int WS_EX_TOPMOST = 0x00000008;
         public const int WS_EX_TRANSPARENT = 0x00000020;
         public const int WS_EX_TOOLWINDOW = 0x00000080;
         public const int WS_EX_NOACTIVATE = 0x08000000;
@@ -243,6 +245,7 @@ namespace BlackScreenLock
 
         // ---------- 置顶保活（WinEvent 系统钩子）----------
         public const int EVENT_SYSTEM_FOREGROUND = 0x0003;
+        public const int EVENT_OBJECT_CREATE = 0x8000;
         public const int EVENT_OBJECT_SHOW = 0x8002;
         public const uint WINEVENT_OUTOFCONTEXT = 0x0000;
         public const int OBJID_WINDOW = 0x00000000;
@@ -256,5 +259,19 @@ namespace BlackScreenLock
 
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool UnhookWinEvent(IntPtr hWinEventHook);
+
+        public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        public static extern bool EnumWindows(EnumWindowsProc proc, IntPtr lParam);
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto, SetLastError = true)]
+        public static extern int GetClassName(IntPtr hWnd, StringBuilder name, int maxCount);
+
+        [DllImport("user32.dll")]
+        public static extern bool IsWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern bool IsWindowVisible(IntPtr hWnd);
     }
 }

@@ -1,7 +1,9 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
+using System.Text;
 using System.Windows.Forms;
 
 namespace BlackScreenLock
@@ -40,12 +42,14 @@ namespace BlackScreenLock
         private Timer _refreshTimer;
         private Bitmap _frosted;
 
-        // 置顶保活：锁定期间把遮罩持续钉回最上层，压制后台弹出的置顶窗口（只动 Z 序、不抢焦点）
+        // 置顶保活：锁定期间把遮罩持续钉回最上层，并摘掉后来窗口的置顶样式（只动 Z 序与样式、不抢焦点）
         private NativeMethods.WinEventProc _winEventProc;
+        private IntPtr _hookCreate;
         private IntPtr _hookForeground;
         private IntPtr _hookShow;
         private Timer _pinTimer;
         private bool _pinActive;
+        private readonly Dictionary<IntPtr, int> _strippedTopMost = new Dictionary<IntPtr, int>();
 
         private Rectangle _submitRect;
         private Rectangle _dismissRect;
@@ -273,13 +277,17 @@ namespace BlackScreenLock
             }
         }
 
-        // ---------------- 置顶保活 ----------------
+        // ---------------- 置顶保活（摘样式 + 钉回）----------------
 
         /// <summary>
-        /// 锁定期间启动“钉在最高层”：监听全系统窗口显示/前台切换事件（WinEvent 钩子，毫秒级），
-        /// 任何置顶窗口一出现就把遮罩重新压回顶层带之首；另有 150ms 定时兜底（钩子失效或
-        /// 窗口用 SetWindowPos 复位 Z 序时）。全程 SWP_NOACTIVATE：弹窗仍持有焦点，
-        /// 自动化的坐标点击照常命中弹窗，只是肉眼看不见它。
+        /// 锁定期间让黑屏始终位于一切之上，双管齐下：
+        ///   1) 摘样式（治本）：窗口创建/显示/前台切换时，发现别的窗口带 WS_EX_TOPMOST
+        ///      就把它摘掉——普通窗口永远排在置顶遮罩下面，从第一帧起就不存在“盖过黑屏”；
+        ///      窗口创建事件早于首次显示，大多数弹窗在露面之前样式已被摘干净；
+        ///   2) 钉回（兜底）：30ms 定时把遮罩压回顶层带之首，覆盖摘样式失败的场景（提权窗口、
+        ///      显示后才补置顶样式的窗口）。
+        /// 全程只动 Z 序与样式、绝不抢焦点（SWP_NOACTIVATE）：弹窗仍持有焦点，自动化的坐标
+        /// 点击照常命中，截图与 UIA 不受影响。解锁时按记录把摘掉的置顶样式原样恢复。
         /// </summary>
         public void BeginStayOnTop()
         {
@@ -292,7 +300,11 @@ namespace BlackScreenLock
                 if (_winEventProc == null)
                     _winEventProc = OnWinEventKeepTop;
 
-                // 两个单点钩子（前台切换 / 窗口显示），不拉成区间——区间钩子会收到全量 UI 事件
+                // 三个单点钩子：创建（早于显示，摘样式主路径）/ 前台切换 / 窗口显示
+                if (_hookCreate == IntPtr.Zero)
+                    _hookCreate = NativeMethods.SetWinEventHook(
+                        NativeMethods.EVENT_OBJECT_CREATE, NativeMethods.EVENT_OBJECT_CREATE,
+                        IntPtr.Zero, _winEventProc, 0, 0, NativeMethods.WINEVENT_OUTOFCONTEXT);
                 if (_hookForeground == IntPtr.Zero)
                     _hookForeground = NativeMethods.SetWinEventHook(
                         NativeMethods.EVENT_SYSTEM_FOREGROUND, NativeMethods.EVENT_SYSTEM_FOREGROUND,
@@ -302,7 +314,7 @@ namespace BlackScreenLock
                         NativeMethods.EVENT_OBJECT_SHOW, NativeMethods.EVENT_OBJECT_SHOW,
                         IntPtr.Zero, _winEventProc, 0, 0, NativeMethods.WINEVENT_OUTOFCONTEXT);
 
-                if (_hookForeground == IntPtr.Zero && _hookShow == IntPtr.Zero)
+                if (_hookCreate == IntPtr.Zero && _hookForeground == IntPtr.Zero && _hookShow == IntPtr.Zero)
                     Log.Write("置顶保活 WinEvent 钩子安装失败，仅靠定时兜底压制置顶弹窗");
             }
             catch (Exception ex)
@@ -310,11 +322,13 @@ namespace BlackScreenLock
                 Log.Error("LockOverlayForm.BeginStayOnTop", ex);
             }
 
+            int swept = StripExistingTopMost(); // 锁屏时已在空中的置顶窗口（画中画、置顶工具）一并摘掉
             StartPinTimer();
             ReassertTop();
+            if (swept > 0) Log.Write("锁屏清场：已摘掉 " + swept + " 个在空置顶窗口的置顶样式");
         }
 
-        /// <summary>解锁/退出时停止保活（幂等）。</summary>
+        /// <summary>解锁/退出时停止保活，并把摘掉的置顶样式按记录恢复（幂等）。</summary>
         public void EndStayOnTop()
         {
             if (!_pinActive) return;
@@ -323,6 +337,11 @@ namespace BlackScreenLock
             StopPinTimer();
             try
             {
+                if (_hookCreate != IntPtr.Zero)
+                {
+                    NativeMethods.UnhookWinEvent(_hookCreate);
+                    _hookCreate = IntPtr.Zero;
+                }
                 if (_hookForeground != IntPtr.Zero)
                 {
                     NativeMethods.UnhookWinEvent(_hookForeground);
@@ -338,19 +357,21 @@ namespace BlackScreenLock
             {
                 Log.Error("LockOverlayForm.EndStayOnTop", ex);
             }
+
+            RestoreStrippedTopMost();
         }
 
-        /// <summary>自检用：两个 WinEvent 钩子是否都在挂。</summary>
+        /// <summary>自检用：三个 WinEvent 钩子是否全部在挂。</summary>
         public bool IsStayOnTopHooked
         {
-            get { return _pinActive && _hookForeground != IntPtr.Zero && _hookShow != IntPtr.Zero; }
+            get { return _pinActive && _hookCreate != IntPtr.Zero && _hookForeground != IntPtr.Zero && _hookShow != IntPtr.Zero; }
         }
 
         private void StartPinTimer()
         {
             if (_pinTimer != null) return;
             _pinTimer = new Timer();
-            // 30ms 兜底：钩子偶尔迟到时把“闪一帧”的上限再压一档；
+            // 30ms 兜底：覆盖“显示后才补置顶样式”与提权窗口摘样式失败的场景；
             // SetWindowPos 对已在顶部的窗口是廉价空操作，高频调用无副作用
             _pinTimer.Interval = 30;
             _pinTimer.Tick += delegate { ReassertTop(); };
@@ -371,20 +392,102 @@ namespace BlackScreenLock
 
         private void OnWinEventKeepTop(IntPtr hHook, int evt, IntPtr hwnd, int idObject, int idChild, int threadId, int timeMs)
         {
-            if (!_pinActive) return;
-            if (idObject != NativeMethods.OBJID_WINDOW) return;
-            if (hwnd == Handle) return; // 自己的显示/前台事件不处理
-            ReassertTop();
+            // 此回调从原生代码进入，异常逃逸会直接杀死进程（STATUS_FATAL_USER_CALLBACK_EXCEPTION），
+            // 尤其在“钩子已排队事件未派发完、窗体已销毁”的竞态下 Handle/Visible 会抛——必须整体兜住
+            try
+            {
+                if (!_pinActive || !IsHandleCreated) return;
+                if (idObject != NativeMethods.OBJID_WINDOW) return;
+                if (hwnd == Handle) return; // 自己的创建/显示/前台事件不处理
+
+                StripTopMostFrom(hwnd); // 创建/显示/前台切换时都顺手摘置顶样式
+                if (evt != NativeMethods.EVENT_OBJECT_CREATE)
+                    ReassertTop();      // 显示与前台切换再把遮罩钉回一次
+            }
+            catch (Exception ex)
+            {
+                Log.Error("LockOverlayForm.OnWinEventKeepTop", ex);
+            }
+        }
+
+        /// <summary>
+        /// 摘掉目标窗口的 WS_EX_TOPMOST（跨进程改样式，同完整性级别下可行）。
+        /// 记录原样式供解锁恢复；失败（如对方是提权窗口）静默放弃，交给钉回兜底。
+        /// </summary>
+        private void StripTopMostFrom(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero || hwnd == Handle) return;
+
+            try
+            {
+                int style = NativeMethods.GetWindowLong(hwnd, NativeMethods.GWL_EXSTYLE);
+                if (style == 0 || (style & NativeMethods.WS_EX_TOPMOST) == 0) return;
+
+                StringBuilder className = new StringBuilder(64);
+                if (NativeMethods.GetClassName(hwnd, className, 64) > 0)
+                {
+                    string name = className.ToString();
+                    if (name == "Shell_TrayWnd" || name == "Shell_SecondaryTrayWnd")
+                        return; // 任务栏不动，避免解锁后任务栏行为异常
+                }
+
+                if (NativeMethods.SetWindowLong(hwnd, NativeMethods.GWL_EXSTYLE, style & ~NativeMethods.WS_EX_TOPMOST) != 0)
+                    _strippedTopMost[hwnd] = style;
+            }
+            catch { }
+        }
+
+        /// <summary>锁屏开始时清一次场：把已经在空中的置顶窗口（画中画、置顶工具等）摘到遮罩之下。</summary>
+        private int StripExistingTopMost()
+        {
+            int before = _strippedTopMost.Count;
+            try
+            {
+                NativeMethods.EnumWindows(delegate(IntPtr hwnd, IntPtr lParam)
+                {
+                    if (NativeMethods.IsWindowVisible(hwnd))
+                        StripTopMostFrom(hwnd);
+                    return true;
+                }, IntPtr.Zero);
+            }
+            catch (Exception ex)
+            {
+                Log.Error("LockOverlayForm.StripExistingTopMost", ex);
+            }
+            return _strippedTopMost.Count - before;
+        }
+
+        /// <summary>解锁时恢复被摘的置顶样式；句柄已失效的窗口自然跳过。</summary>
+        private void RestoreStrippedTopMost()
+        {
+            if (_strippedTopMost.Count == 0) return;
+
+            int count = _strippedTopMost.Count;
+            foreach (KeyValuePair<IntPtr, int> entry in _strippedTopMost)
+            {
+                try
+                {
+                    if (NativeMethods.IsWindow(entry.Key))
+                        NativeMethods.SetWindowLong(entry.Key, NativeMethods.GWL_EXSTYLE, entry.Value);
+                }
+                catch { }
+            }
+            _strippedTopMost.Clear();
+            Log.Write("已按记录恢复 " + count + " 个窗口的置顶样式");
         }
 
         /// <summary>把遮罩压回顶层带之首。纯视觉操作（NOACTIVATE），不动焦点、不产生重绘帧。</summary>
         private void ReassertTop()
         {
-            if (!_pinActive || !Visible || !IsHandleCreated) return;
-            NativeMethods.SetWindowPos(
-                Handle, NativeMethods.HWND_TOPMOST, 0, 0, 0, 0,
-                NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE |
-                NativeMethods.SWP_NOACTIVATE);
+            try
+            {
+                if (!_pinActive || !IsHandleCreated || !Visible) return;
+                NativeMethods.SetWindowPos(
+                    Handle, NativeMethods.HWND_TOPMOST, 0, 0, 0, 0,
+                    NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE |
+                    NativeMethods.SWP_NOACTIVATE);
+            }
+            catch { }
         }
 
         // ---------------- 鼠标交互 ----------------
