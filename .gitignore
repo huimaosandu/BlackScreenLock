@@ -13,3 +13,4 @@ dist/test-artifacts/
 .vs/
 *.user
 *.suo
+dist/*.dim
